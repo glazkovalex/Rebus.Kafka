@@ -150,7 +150,11 @@ namespace Rebus.Kafka.Core
             if (string.IsNullOrEmpty(_config?.BootstrapServers))
                 throw new ArgumentException("BootstrapServers it shouldn't be null!");
 
-            using (var adminClient = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _config.BootstrapServers }).Build())
+            // Built from everything the consumer was configured with, not from a copy of
+            // one setting: a broker that requires authentication refuses an admin client
+            // that carries no credentials, and the metadata call below then times out
+            // while the consumer itself connects — which reads as an unreachable broker.
+            using (var adminClient = new AdminClientBuilder(new AdminClientConfig(_config.ToDictionary(c => c.Key, c => c.Value))).Build())
             {
                 var existingsTopics = adminClient.GetMetadata(TimeSpan.FromSeconds(100)).Topics
                     .Where(topicMetadata => topicMetadata.Error.Code != ErrorCode.UnknownTopicOrPart || topicMetadata.Error.Code == ErrorCode.Local_UnknownTopic)
