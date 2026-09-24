@@ -150,7 +150,20 @@ namespace Rebus.Kafka.Core
             if (string.IsNullOrEmpty(_config?.BootstrapServers))
                 throw new ArgumentException("BootstrapServers it shouldn't be null!");
 
-            using (var adminClient = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _config.BootstrapServers }).Build())
+            // Built from everything the consumer was configured with, not from a copy of
+            // one setting: a broker that requires authentication refuses an admin client
+            // that carries no credentials, and the metadata call below then times out
+            // while the consumer itself connects, which reads as an unreachable broker.
+            // The .NET client's consumer settings are left out, as the admin client refuses
+            // them. Its log goes to the bus log, like the consumer's, rather than to stderr,
+            // where librdkafka would warn about each consumer setting it ignores.
+            var adminClientConfig = new AdminClientConfig(_config
+                .Where(c => !c.Key.StartsWith("dotnet.consumer.", StringComparison.Ordinal))
+                .ToDictionary(c => c.Key, c => c.Value));
+
+            using (var adminClient = new AdminClientBuilder(adminClientConfig)
+                .SetLogHandler(AdminClientOnLogHandler)
+                .Build())
             {
                 var existingsTopics = adminClient.GetMetadata(TimeSpan.FromSeconds(100)).Topics
                     .Where(topicMetadata => topicMetadata.Error.Code != ErrorCode.UnknownTopicOrPart || topicMetadata.Error.Code == ErrorCode.Local_UnknownTopic)
@@ -248,6 +261,10 @@ namespace Rebus.Kafka.Core
                 _log.Debug("Thread #{threadId} Consuming from Kafka. Client: '{clientName}', message: '{message}'.",
                            Thread.CurrentThread.ManagedThreadId, logMessage.Name, logMessage.Message);
         }
+
+        private void AdminClientOnLogHandler(IAdminClient sender, LogMessage logMessage)
+            => _log.Debug("Thread #{threadId} Kafka admin client. Client: '{clientName}', message: '{message}'.",
+                          Thread.CurrentThread.ManagedThreadId, logMessage.Name, logMessage.Message);
 
         private void ConsumerOnStatisticsHandler(IConsumer<string, byte[]> sender, string json)
             => _log.Info("Thread #{threadId} Consumer statistics: {json}",
